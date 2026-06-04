@@ -298,7 +298,7 @@ def init_db():
     ''')
     
     conn.commit()
-    print("✅ All tables created successfully!")
+    print("All tables created successfully!")
     
     # Seed default data
     _seed_defaults(cursor, conn)
@@ -414,7 +414,7 @@ def _seed_defaults(cursor, conn):
             ''', ('22CSE001', student_user[0], 'Sample Student', cse_dept[0], 2022, 1))
     
     conn.commit()
-    print("✅ Default data seeded (roles, departments, assessments, admin, teacher, student)")
+    print(" Default data seeded (roles, departments, assessments, admin, teacher, student)")
 
 def get_departments():
     """Get all departments as dict {code: full_name}"""
@@ -486,7 +486,7 @@ def get_semester_gpa(roll_number, semester, academic_year):
 
 if __name__ == '__main__':
     init_db()
-    print("\n📊 Database initialized with enterprise schema!")
+    print("\n Database initialized with enterprise schema!")
     print("   - 10 normalized tables created")
     print("   - Roles, Departments, Assessments seeded")
     print("   - Admin user created (admin / 123)")
