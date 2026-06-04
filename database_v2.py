@@ -34,7 +34,7 @@ def _get_pool():
     if _connection_pool is None:
         try:
             _connection_pool = pooling.MySQLConnectionPool(**POOL_CONFIG)
-            print("✅ Connection pool created with 10 connections")
+            print("Connection pool created with 10 connections")
         except Error as e:
             print(f"Error creating connection pool: {e}")
             return None
