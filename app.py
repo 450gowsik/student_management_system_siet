@@ -4,6 +4,8 @@ Enterprise Edition with Normalized Schema
 Anna University CGPA Calculation
 """
 
+import os
+
 from flask import Flask, render_template, request, url_for, flash, redirect, session
 from werkzeug.exceptions import abort
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -15,7 +17,7 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 
 app = Flask(__name__)
-app.config['SECRET_KEY'] = 'your_secret_key_here'
+app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'fallback-change-me-in-production')
 
 
 def ensure_subjects_seeded():
@@ -45,15 +47,14 @@ def ensure_subjects_seeded():
         app.logger.warning(f'Unable to auto-seed subjects: {exc}')
         return False
 
-# Email Configuration (SMTP)
-# Configured for: gowsikbabubabu@gmail.com
+# Email Configuration (SMTP) - read from environment variables
 EMAIL_CONFIG = {
-    'SMTP_SERVER': 'smtp.gmail.com',
-    'SMTP_PORT': 587,
-    'SENDER_EMAIL': 'gowsikbabubabu@gmail.com',
-    'SENDER_PASSWORD': 'fmyucsyfsiarkapn',  # App Password (no spaces)
-    'SENDER_NAME': 'Student Management System',
-    'ADMIN_EMAIL': 'gowsikbabubabu@gmail.com'  # Admin receives signup notifications
+    'SMTP_SERVER': os.environ.get('SMTP_SERVER', 'smtp.gmail.com'),
+    'SMTP_PORT': int(os.environ.get('SMTP_PORT', 587)),
+    'SENDER_EMAIL': os.environ.get('SENDER_EMAIL', ''),
+    'SENDER_PASSWORD': os.environ.get('SENDER_PASSWORD', ''),
+    'SENDER_NAME': os.environ.get('SENDER_NAME', 'Student Management System'),
+    'ADMIN_EMAIL': os.environ.get('ADMIN_EMAIL', '')
 }
 
 # Email Sending Function
@@ -445,6 +446,15 @@ def student_required(f):
         return f(*args, **kwargs)
     return decorated_function
 
+def _clamp_marks(value, low, high):
+    """Clamp a marks value to a valid range, returning 0 for non-numeric input."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return max(low, min(high, v))
+
+
 def get_student(roll_no):
     """Get a single student by roll_number from students table"""
     conn = database.get_db_connection()
@@ -630,25 +640,25 @@ def create():
                 for subject in subjects:
                     subj_id = subject['id']
                     
-                    # Get marks from form
-                    cat1 = request.form.get(f'cat1_{subj_id}', '')
-                    cat2 = request.form.get(f'cat2_{subj_id}', '')
-                    cat3 = request.form.get(f'cat3_{subj_id}', '')
-                    assignment = request.form.get(f'assignment_{subj_id}', '')
-                    attendance = request.form.get(f'attendance_{subj_id}', '')
-                    university = request.form.get(f'university_{subj_id}', '')
+                    # Get marks from form and validate ranges
+                    raw_cat1 = request.form.get(f'cat1_{subj_id}', '')
+                    raw_cat2 = request.form.get(f'cat2_{subj_id}', '')
+                    raw_cat3 = request.form.get(f'cat3_{subj_id}', '')
+                    raw_assignment = request.form.get(f'assignment_{subj_id}', '')
+                    raw_attendance = request.form.get(f'attendance_{subj_id}', '')
+                    raw_university = request.form.get(f'university_{subj_id}', '')
                     
                     # Skip if no marks entered for this subject
-                    if not any([cat1, cat2, cat3, assignment, attendance, university]):
+                    if not any([raw_cat1, raw_cat2, raw_cat3, raw_assignment, raw_attendance, raw_university]):
                         continue
                     
-                    # Convert to float
-                    cat1 = float(cat1) if cat1 else 0
-                    cat2 = float(cat2) if cat2 else 0
-                    cat3 = float(cat3) if cat3 else 0
-                    assignment = float(assignment) if assignment else 0
-                    attendance = float(attendance) if attendance else 0
-                    university = float(university) if university else 0
+                    # Convert to float with range validation
+                    cat1 = _clamp_marks(raw_cat1, 0, 50)
+                    cat2 = _clamp_marks(raw_cat2, 0, 50)
+                    cat3 = _clamp_marks(raw_cat3, 0, 100)
+                    assignment = _clamp_marks(raw_assignment, 0, 20)
+                    attendance = _clamp_marks(raw_attendance, 0, 100)
+                    university = _clamp_marks(raw_university, 0, 100)
                     
                     # Save individual marks
                     marks_data = [
@@ -705,7 +715,8 @@ def create():
                 flash(f'Error: Roll Number "{roll_number}" already exists!', 'danger')
             except Exception as e:
                 conn.rollback()
-                flash(f'Error: {str(e)}', 'danger')
+                app.logger.error(f'Error creating student: {e}')
+                flash('An unexpected error occurred. Please try again.', 'danger')
     
     cursor.close()
     conn.close()
@@ -863,11 +874,8 @@ def analytics():
         where_clause = " WHERE " + " AND ".join(where_clauses)
     
     # Get summary stats (count and gender breakdown)
-    cursor.execute(f'''
-        SELECT 
-            COUNT(*) as total_students
-        FROM students s {where_clause}
-    ''', params)
+    summary_query = 'SELECT COUNT(*) as total_students FROM students s' + where_clause
+    cursor.execute(summary_query, params)
     summary = cursor.fetchone()
     summary['avg_cgpa'] = 0.0
     
@@ -884,20 +892,18 @@ def analytics():
             ORDER BY d.name
         ''')
     else:
-        cursor.execute(f'''
-            SELECT 
-                CONCAT('Semester ', s.current_semester) as course,
-                COUNT(*) as student_count
-            FROM students s {where_clause}
-            GROUP BY s.current_semester
-            ORDER BY s.current_semester
-        ''', params)
+        dept_breakdown_query = (
+            "SELECT CONCAT('Semester ', s.current_semester) as course,"
+            " COUNT(*) as student_count FROM students s"
+            + where_clause
+            + " GROUP BY s.current_semester ORDER BY s.current_semester"
+        )
+        cursor.execute(dept_breakdown_query, params)
     course_stats = cursor.fetchall()
     
     # Get gender stats
-    cursor.execute(f'''
-        SELECT gender, COUNT(*) as count FROM students s {where_clause} GROUP BY gender
-    ''', params)
+    gender_query = 'SELECT gender, COUNT(*) as count FROM students s' + where_clause + ' GROUP BY gender'
+    cursor.execute(gender_query, params)
     gender_stats = cursor.fetchall()
     
     # Get top students by semester results (if any exist)
@@ -978,7 +984,7 @@ def login():
             ''', (username,))
             db_user = cursor.fetchone()
             
-            if db_user and db_user['password_hash'] == password:
+            if db_user and check_password_hash(db_user['password_hash'], password):
                 role_name = db_user['role_name']
                 # Validate role matches selection
                 if role_selection == 'admin' and role_name != 'ADMIN':
@@ -1006,7 +1012,7 @@ def login():
             ''', (username,))
             db_user = cursor.fetchone()
             
-            if db_user and db_user['password_hash'] == password:
+            if db_user and check_password_hash(db_user['password_hash'], password):
                 user = {
                     'id': db_user['roll_number'],
                     'username': db_user['roll_number'],
@@ -1062,7 +1068,7 @@ def signup():
             cursor.execute('''
                 INSERT INTO users (username, password_hash, role_id, is_active, is_approved)
                 VALUES (%s, %s, %s, %s, %s)
-            ''', (username, password, staff_role_id, True, False))
+            ''', (username, generate_password_hash(password), staff_role_id, True, False))
             user_id = cursor.lastrowid
             
             # Create staff profile
@@ -1084,7 +1090,8 @@ def signup():
             if err.errno == 1062:  # Duplicate entry
                 flash("Username already exists.", "danger")
             else:
-                flash(f"Error: {err.msg}", "danger")
+                app.logger.error(f'Signup error: {err.msg}')
+                flash('An unexpected error occurred. Please try again.', 'danger')
             cursor.close()
             conn.close()
             
@@ -1113,7 +1120,7 @@ def admin_signup():
             cursor.execute('''
                 INSERT INTO users (username, password_hash, role_id, is_active, is_approved)
                 VALUES (%s, %s, %s, %s, %s)
-            ''', (username, password, admin_role_id, True, False))
+            ''', (username, generate_password_hash(password), admin_role_id, True, False))
             user_id = cursor.lastrowid
             
             # Create staff profile
@@ -1135,7 +1142,8 @@ def admin_signup():
             if err.errno == 1062:
                 flash("Username already exists.", "danger")
             else:
-                flash(f"Error: {err.msg}", "danger")
+                app.logger.error(f'Admin signup error: {err.msg}')
+                flash('An unexpected error occurred. Please try again.', 'danger')
             cursor.close()
             conn.close()
             
@@ -1172,7 +1180,7 @@ def user_management():
     conn.close()
     return render_template('admin/users.html', users=users)
 
-@app.route('/admin/approve_user/<int:id>')
+@app.route('/admin/approve_user/<int:id>', methods=('POST',))
 @login_required
 @admin_required
 def approve_user(id):
@@ -1434,21 +1442,13 @@ def marks_entry(roll_no):
             for subject in subjects:
                 subj_id = subject['id']
                 
-                # Get marks from form
-                cat1 = request.form.get(f'cat1_{subj_id}', 0)
-                cat2 = request.form.get(f'cat2_{subj_id}', 0)
-                cat3 = request.form.get(f'cat3_{subj_id}', 0)
-                assignment = request.form.get(f'assignment_{subj_id}', 0)
-                attendance = request.form.get(f'attendance_{subj_id}', 0)
-                university = request.form.get(f'university_{subj_id}', 0)
-                
-                # Convert to float
-                cat1 = float(cat1) if cat1 else 0
-                cat2 = float(cat2) if cat2 else 0
-                cat3 = float(cat3) if cat3 else 0
-                assignment = float(assignment) if assignment else 0
-                attendance = float(attendance) if attendance else 0
-                university = float(university) if university else 0
+                # Get marks from form and validate ranges
+                cat1 = _clamp_marks(request.form.get(f'cat1_{subj_id}', 0), 0, 50)
+                cat2 = _clamp_marks(request.form.get(f'cat2_{subj_id}', 0), 0, 50)
+                cat3 = _clamp_marks(request.form.get(f'cat3_{subj_id}', 0), 0, 100)
+                assignment = _clamp_marks(request.form.get(f'assignment_{subj_id}', 0), 0, 20)
+                attendance = _clamp_marks(request.form.get(f'attendance_{subj_id}', 0), 0, 100)
+                university = _clamp_marks(request.form.get(f'university_{subj_id}', 0), 0, 100)
                 
                 # Save individual marks to student_marks table
                 marks_data = [
@@ -1551,4 +1551,4 @@ if __name__ == '__main__':
     # Initialize DB if not exists
     database.init_db()
     ensure_subjects_seeded()
-    app.run(host="0.0.0.0", port=5000, debug=True)
+    app.run(host="0.0.0.0", port=5000, debug=os.environ.get('FLASK_DEBUG', 'false').lower() == 'true')

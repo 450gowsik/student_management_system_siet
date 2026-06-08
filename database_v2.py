@@ -4,17 +4,19 @@ Normalized, scalable structure following university ERP standards
 With Anna University CGPA calculation support
 """
 
+import os
+
 import mysql.connector
 from mysql.connector import Error, pooling
 from datetime import datetime
 
-# MySQL Configuration
+# MySQL Configuration - read from environment variables
 DB_CONFIG = {
-    'host': 'localhost',
-    'port': 3306,
-    'user': 'root',
-    'password': 'Root@123',
-    'database': 'student_management_v2'
+    'host': os.environ.get('DB_HOST', 'localhost'),
+    'port': int(os.environ.get('DB_PORT', 3306)),
+    'user': os.environ.get('DB_USER', 'root'),
+    'password': os.environ.get('DB_PASSWORD', ''),
+    'database': os.environ.get('DB_NAME', 'student_management_v2')
 }
 
 # Connection Pool Configuration - PERFORMANCE OPTIMIZATION
@@ -308,7 +310,8 @@ def init_db():
 
 def _seed_defaults(cursor, conn):
     """Seed default roles, departments, and assessment types"""
-    
+    from werkzeug.security import generate_password_hash
+
     # Roles
     roles = [
         ('ADMIN', 'System Administrator with full access'),
@@ -363,7 +366,7 @@ def _seed_defaults(cursor, conn):
         cursor.execute('''
             INSERT IGNORE INTO users (username, password_hash, role_id, is_active, is_approved) 
             VALUES (%s, %s, %s, %s, %s)
-        ''', ('admin', '123', admin_role[0], True, True))
+        ''', ('admin', generate_password_hash('admin'), admin_role[0], True, True))
         
         # Create admin staff profile
         cursor.execute('SELECT id FROM users WHERE username = %s', ('admin',))
@@ -381,7 +384,7 @@ def _seed_defaults(cursor, conn):
         cursor.execute('''
             INSERT IGNORE INTO users (username, password_hash, role_id, is_active, is_approved) 
             VALUES (%s, %s, %s, %s, %s)
-        ''', ('teacher', '123', staff_role[0], True, True))
+        ''', ('teacher', generate_password_hash('teacher'), staff_role[0], True, True))
         
         # Create teacher staff profile
         cursor.execute('SELECT id FROM users WHERE username = %s', ('teacher',))
@@ -402,7 +405,7 @@ def _seed_defaults(cursor, conn):
         cursor.execute('''
             INSERT IGNORE INTO users (username, password_hash, role_id, is_active, is_approved) 
             VALUES (%s, %s, %s, %s, %s)
-        ''', ('student', '123', student_role[0], True, True))
+        ''', ('student', generate_password_hash('student'), student_role[0], True, True))
         
         # Create student profile
         cursor.execute('SELECT id FROM users WHERE username = %s', ('student',))
