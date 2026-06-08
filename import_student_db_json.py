@@ -24,6 +24,7 @@ import mysql.connector
 from database_v2 import get_db_connection, get_grade, init_db
 from generate_student_db_json import DEFAULT_OUTPUT, build_dataset
 from seed_subjects import seed_subjects
+from utils.common import clamp
 
 
 RANDOM_SEED = 20260327
@@ -79,10 +80,6 @@ def build_subject_mark(rng: random.Random, sgpa: float) -> tuple[float, float, f
     total_marks = round(internal_marks + external_marks, 2)
     grade, grade_point = get_grade(int(round(total_marks)))
     return internal_marks, external_marks, total_marks, grade, grade_point
-
-
-def clamp(value: float, low: float, high: float) -> float:
-    return max(low, min(high, value))
 
 
 def import_dataset(path: Path, replace_existing: bool = False) -> None:

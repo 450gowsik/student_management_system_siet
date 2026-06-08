@@ -9,24 +9,8 @@ from mysql.connector import Error
 import random
 from datetime import datetime
 
-from database_v2 import DB_CONFIG
-
-# Anna University Grade Scale
-GRADE_SCALE = {
-    'O': {'min': 91, 'max': 100, 'points': 10},
-    'A+': {'min': 81, 'max': 90, 'points': 9},
-    'A': {'min': 71, 'max': 80, 'points': 8},
-    'B+': {'min': 61, 'max': 70, 'points': 7},
-    'B': {'min': 56, 'max': 60, 'points': 6},
-    'C': {'min': 50, 'max': 55, 'points': 5},
-    'RA': {'min': 0, 'max': 49, 'points': 0}
-}
-
-def get_grade(marks):
-    for grade, info in GRADE_SCALE.items():
-        if info['min'] <= marks <= info['max']:
-            return grade, info['points']
-    return 'RA', 0
+from database_v2 import DB_CONFIG, get_grade
+from utils.marks import calculate_internal_marks, calculate_external_marks
 
 FIRST_NAMES = ["Aarav", "Aditi", "Amit", "Ananya", "Bhanu", "Chetan", "Deepa", "Divya", "Esha", "Gaurav", 
                "Harini", "Ishaan", "Jiya", "Karan", "Leela", "Manoj", "Neha", "Om", "Pooja", "Rahul", 
@@ -121,10 +105,9 @@ def run_global_generation():
                             att = random.uniform(80, 100)
                             univ = random.uniform(55, 95) if sem_num < current_sem else random.uniform(0, 95)
                             
-                            # Scaling logic
-                            cat_avg = (cat1 + cat2) / 2
-                            internal = min(40, (cat_avg / 50 * 15) + (cat3 / 100 * 10) + (asgn / 20 * 5) + (att / 100 * 5))
-                            external = (univ / 100 * 60)
+                            # Scaling logic (shared utility)
+                            _, _, _, _, internal = calculate_internal_marks(cat1, cat2, cat3, asgn, att)
+                            external = calculate_external_marks(univ)
                             total = round(internal + external)
                             grade, gp = get_grade(total)
                             result = 'Pass' if total >= 50 else 'Fail'

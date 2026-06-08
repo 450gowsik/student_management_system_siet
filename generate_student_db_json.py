@@ -16,6 +16,9 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from utils.common import clamp
+from utils.marks import academic_year_for_semester
+
 
 INSTITUTION_NAME = "Sri Shakthi Institute of Engineering & Technology"
 DEFAULT_OUTPUT = Path(__file__).with_name("student_db_720.json")
@@ -96,15 +99,6 @@ LAST_NAMES = [
     "Venkatesan", "Ramamoorthy", "Krishnamurthy", "Soundararajan",
     "Periasamy", "Rajagopal",
 ]
-
-
-def clamp(value: float, low: float, high: float) -> float:
-    return max(low, min(high, value))
-
-
-def academic_year_for_semester(admission_year: int, semester: int) -> str:
-    start_year = admission_year + ((semester - 1) // 2)
-    return f"{start_year}-{start_year + 1}"
 
 
 def build_student_dob(rng: random.Random, year_level: int) -> str:

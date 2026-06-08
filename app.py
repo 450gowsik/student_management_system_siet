@@ -10,9 +10,15 @@ from werkzeug.security import generate_password_hash, check_password_hash
 import database_v2 as database
 import mysql.connector
 from functools import wraps
-import smtplib
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
+
+from utils.email_sender import send_email
+from utils.marks import (
+    calculate_semester_result,
+    get_academic_year,
+    parse_marks_from_form,
+    has_any_marks,
+)
+from utils.db_helpers import fetch_active_departments
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = 'your_secret_key_here'
@@ -56,355 +62,203 @@ EMAIL_CONFIG = {
     'ADMIN_EMAIL': 'gowsikbabubabu@gmail.com'  # Admin receives signup notifications
 }
 
-# Email Sending Function
+# Email Sending Functions (using shared send_email utility)
+
 def send_approval_email(user_email, user_name):
     """Send approval notification email to user"""
-    if not user_email:
-        return False
-    
-    try:
-        # Create message
-        msg = MIMEMultipart('alternative')
-        msg['Subject'] = 'Account Approval - Student Management System'
-        msg['From'] = f"{EMAIL_CONFIG['SENDER_NAME']} <{EMAIL_CONFIG['SENDER_EMAIL']}>"
-        msg['To'] = user_email
-        
-        # HTML email content - Formal institutional style
-        html_content = f"""
-        <html>
-            <head>
-                <style>
-                    body {{ font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; line-height: 1.8; color: #2c3e50; background-color: #f4f4f4; margin: 0; padding: 0; }}
-                    .email-container {{ max-width: 650px; margin: 40px auto; background: white; }}
-                    .header {{ background: #1a365d; color: white; padding: 25px 40px; border-bottom: 4px solid #2563eb; }}
-                    .header h2 {{ margin: 0; font-size: 20px; font-weight: 600; }}
-                    .content {{ padding: 40px; }}
-                    .content p {{ margin: 15px 0; color: #374151; }}
-                    .info-box {{ background: #f8fafc; border-left: 4px solid #2563eb; padding: 20px; margin: 25px 0; }}
-                    .footer {{ background: #f9fafb; padding: 20px 40px; border-top: 1px solid #e5e7eb; font-size: 12px; color: #6b7280; text-align: center; }}
-                    .signature {{ margin-top: 30px; padding-top: 20px; border-top: 1px solid #e5e7eb; }}
-                </style>
-            </head>
-            <body>
-                <div class="email-container">
-                    <div class="header">
-                        <h2>Student Management System</h2>
-                        <div style="font-size: 13px; margin-top: 5px; opacity: 0.9;">Academic Information Services</div>
+    html_content = f"""
+    <html>
+        <head>
+            <style>
+                body {{ font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; line-height: 1.8; color: #2c3e50; background-color: #f4f4f4; margin: 0; padding: 0; }}
+                .email-container {{ max-width: 650px; margin: 40px auto; background: white; }}
+                .header {{ background: #1a365d; color: white; padding: 25px 40px; border-bottom: 4px solid #2563eb; }}
+                .header h2 {{ margin: 0; font-size: 20px; font-weight: 600; }}
+                .content {{ padding: 40px; }}
+                .content p {{ margin: 15px 0; color: #374151; }}
+                .info-box {{ background: #f8fafc; border-left: 4px solid #2563eb; padding: 20px; margin: 25px 0; }}
+                .footer {{ background: #f9fafb; padding: 20px 40px; border-top: 1px solid #e5e7eb; font-size: 12px; color: #6b7280; text-align: center; }}
+                .signature {{ margin-top: 30px; padding-top: 20px; border-top: 1px solid #e5e7eb; }}
+            </style>
+        </head>
+        <body>
+            <div class="email-container">
+                <div class="header">
+                    <h2>Student Management System</h2>
+                    <div style="font-size: 13px; margin-top: 5px; opacity: 0.9;">Academic Information Services</div>
+                </div>
+                <div class="content">
+                    <p>Dear {user_name},</p>
+                    <p>We are pleased to inform you that your account registration has been reviewed and <strong>approved</strong> by the system administrator.</p>
+                    <div class="info-box">
+                        <p style="margin: 0;"><strong>Account Status:</strong> Active</p>
+                        <p style="margin: 8px 0 0 0;"><strong>Access Level:</strong> Teacher</p>
                     </div>
-                    <div class="content">
-                        <p>Dear {user_name},</p>
-                        
-                        <p>We are pleased to inform you that your account registration has been reviewed and <strong>approved</strong> by the system administrator.</p>
-                        
-                        <div class="info-box">
-                            <p style="margin: 0;"><strong>Account Status:</strong> Active</p>
-                            <p style="margin: 8px 0 0 0;"><strong>Access Level:</strong> Teacher</p>
-                        </div>
-                        
-                        <p>You may now access the Student Management System using your registered credentials. Please visit the portal to log in and begin using the system.</p>
-                        
-                        <p><strong>Portal URL:</strong> <a href="http://localhost:5000/login" style="color: #2563eb;">http://localhost:5000/login</a></p>
-                        
-                        <p>If you experience any difficulties accessing your account or have questions regarding system usage, please contact the system administrator.</p>
-                        
-                        <div class="signature">
-                            <p style="margin: 5px 0;">Regards,</p>
-                            <p style="margin: 5px 0; font-weight: 600;">System Administrator</p>
-                            <p style="margin: 5px 0; font-size: 13px; color: #6b7280;">Student Management System</p>
-                        </div>
-                    </div>
-                    <div class="footer">
-                        <p style="margin: 5px 0;">This is an automated notification from the Student Management System.</p>
-                        <p style="margin: 5px 0;">Please do not reply to this email.</p>
+                    <p>You may now access the Student Management System using your registered credentials. Please visit the portal to log in and begin using the system.</p>
+                    <p><strong>Portal URL:</strong> <a href="http://localhost:5000/login" style="color: #2563eb;">http://localhost:5000/login</a></p>
+                    <p>If you experience any difficulties accessing your account or have questions regarding system usage, please contact the system administrator.</p>
+                    <div class="signature">
+                        <p style="margin: 5px 0;">Regards,</p>
+                        <p style="margin: 5px 0; font-weight: 600;">System Administrator</p>
+                        <p style="margin: 5px 0; font-size: 13px; color: #6b7280;">Student Management System</p>
                     </div>
                 </div>
-            </body>
-        </html>
-        """
-        
-        # Plain text fallback
-        text_content = f"""
-STUDENT MANAGEMENT SYSTEM
-Academic Information Services
+                <div class="footer">
+                    <p style="margin: 5px 0;">This is an automated notification from the Student Management System.</p>
+                    <p style="margin: 5px 0;">Please do not reply to this email.</p>
+                </div>
+            </div>
+        </body>
+    </html>
+    """
+    text_content = f"""Dear {user_name},
 
-{'='*60}
+Your account has been approved. You may now log in at http://localhost:5000/login
 
-Dear {user_name},
-
-We are pleased to inform you that your account registration has been reviewed and approved by the system administrator.
-
-Account Status: Active
-Access Level: Teacher
-
-You may now access the Student Management System using your registered credentials. Please visit the portal to log in and begin using the system.
-
-Portal URL: http://localhost:5000/login
-
-If you experience any difficulties accessing your account or have questions regarding system usage, please contact the system administrator.
+Account Status: Active | Access Level: Teacher
 
 Regards,
-System Administrator
-Student Management System
+System Administrator - Student Management System"""
 
-{'='*60}
+    result = send_email(EMAIL_CONFIG, user_email,
+                        'Account Approval - Student Management System',
+                        html_content, text_content)
+    if result:
+        print(f"Approval email sent to {user_email}")
+    return result
 
-This is an automated notification from the Student Management System.
-Please do not reply to this email.
-        """
-        
-        # Attach both HTML and plain text versions
-        part1 = MIMEText(text_content, 'plain')
-        part2 = MIMEText(html_content, 'html')
-        msg.attach(part1)
-        msg.attach(part2)
-        
-        # Send email
-        with smtplib.SMTP(EMAIL_CONFIG['SMTP_SERVER'], EMAIL_CONFIG['SMTP_PORT']) as server:
-            server.starttls()
-            server.login(EMAIL_CONFIG['SENDER_EMAIL'], EMAIL_CONFIG['SENDER_PASSWORD'])
-            server.send_message(msg)
-        
-        print(f"✓ Approval email sent to {user_email}")
-        return True
-        
-    except Exception as e:
-        print(f"✗ Failed to send email to {user_email}: {str(e)}")
-        return False
 
 def send_deletion_email(user_email, user_name):
     """Send account deletion notification email to user"""
-    if not user_email:
-        return False
-    
-    try:
-        # Create message
-        msg = MIMEMultipart('alternative')
-        msg['Subject'] = 'Account Deactivation Notice - Student Management System'
-        msg['From'] = f"{EMAIL_CONFIG['SENDER_NAME']} <{EMAIL_CONFIG['SENDER_EMAIL']}>"
-        msg['To'] = user_email
-        
-        # HTML email content - Formal institutional style
-        html_content = f"""
-        <html>
-            <head>
-                <style>
-                    body {{ font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; line-height: 1.8; color: #2c3e50; background-color: #f4f4f4; margin: 0; padding: 0; }}
-                    .email-container {{ max-width: 650px; margin: 40px auto; background: white; }}
-                    .header {{ background: #7f1d1d; color: white; padding: 25px 40px; border-bottom: 4px solid #dc2626; }}
-                    .header h2 {{ margin: 0; font-size: 20px; font-weight: 600; }}
-                    .content {{ padding: 40px; }}
-                    .content p {{ margin: 15px 0; color: #374151; }}
-                    .notice-box {{ background: #fef2f2; border-left: 4px solid #dc2626; padding: 20px; margin: 25px 0; }}
-                    .footer {{ background: #f9fafb; padding: 20px 40px; border-top: 1px solid #e5e7eb; font-size: 12px; color: #6b7280; text-align: center; }}
-                    .signature {{ margin-top: 30px; padding-top: 20px; border-top: 1px solid #e5e7eb; }}
-                </style>
-            </head>
-            <body>
-                <div class="email-container">
-                    <div class="header">
-                        <h2>Student Management System</h2>
-                        <div style="font-size: 13px; margin-top: 5px; opacity: 0.9;">Academic Information Services</div>
+    html_content = f"""
+    <html>
+        <head>
+            <style>
+                body {{ font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; line-height: 1.8; color: #2c3e50; background-color: #f4f4f4; margin: 0; padding: 0; }}
+                .email-container {{ max-width: 650px; margin: 40px auto; background: white; }}
+                .header {{ background: #7f1d1d; color: white; padding: 25px 40px; border-bottom: 4px solid #dc2626; }}
+                .header h2 {{ margin: 0; font-size: 20px; font-weight: 600; }}
+                .content {{ padding: 40px; }}
+                .content p {{ margin: 15px 0; color: #374151; }}
+                .notice-box {{ background: #fef2f2; border-left: 4px solid #dc2626; padding: 20px; margin: 25px 0; }}
+                .footer {{ background: #f9fafb; padding: 20px 40px; border-top: 1px solid #e5e7eb; font-size: 12px; color: #6b7280; text-align: center; }}
+                .signature {{ margin-top: 30px; padding-top: 20px; border-top: 1px solid #e5e7eb; }}
+            </style>
+        </head>
+        <body>
+            <div class="email-container">
+                <div class="header">
+                    <h2>Student Management System</h2>
+                    <div style="font-size: 13px; margin-top: 5px; opacity: 0.9;">Academic Information Services</div>
+                </div>
+                <div class="content">
+                    <p>Dear {user_name},</p>
+                    <p>This message is to inform you that your account access to the Student Management System has been <strong>deactivated</strong> by the system administrator.</p>
+                    <div class="notice-box">
+                        <p style="margin: 0;"><strong>Effective Date:</strong> Immediate</p>
+                        <p style="margin: 8px 0 0 0;"><strong>Account Status:</strong> Deactivated</p>
                     </div>
-                    <div class="content">
-                        <p>Dear {user_name},</p>
-                        
-                        <p>This message is to inform you that your account access to the Student Management System has been <strong>deactivated</strong> by the system administrator.</p>
-                        
-                        <div class="notice-box">
-                            <p style="margin: 0;"><strong>Effective Date:</strong> Immediate</p>
-                            <p style="margin: 8px 0 0 0;"><strong>Account Status:</strong> Deactivated</p>
-                        </div>
-                        
-                        <p>As a result of this action, you will no longer have access to the system and its associated resources.</p>
-                        
-                        <p>If you believe this action was taken in error or require further clarification, please contact the system administrator at your earliest convenience.</p>
-                        
-                        <div class="signature">
-                            <p style="margin: 5px 0;">Regards,</p>
-                            <p style="margin: 5px 0; font-weight: 600;">System Administrator</p>
-                            <p style="margin: 5px 0; font-size: 13px; color: #6b7280;">Student Management System</p>
-                        </div>
-                    </div>
-                    <div class="footer">
-                        <p style="margin: 5px 0;">This is an automated notification from the Student Management System.</p>
-                        <p style="margin: 5px 0;">Please do not reply to this email.</p>
+                    <p>As a result of this action, you will no longer have access to the system and its associated resources.</p>
+                    <p>If you believe this action was taken in error or require further clarification, please contact the system administrator at your earliest convenience.</p>
+                    <div class="signature">
+                        <p style="margin: 5px 0;">Regards,</p>
+                        <p style="margin: 5px 0; font-weight: 600;">System Administrator</p>
+                        <p style="margin: 5px 0; font-size: 13px; color: #6b7280;">Student Management System</p>
                     </div>
                 </div>
-            </body>
-        </html>
-        """
-        
-        # Plain text fallback
-        text_content = f"""
-STUDENT MANAGEMENT SYSTEM
-Academic Information Services
+                <div class="footer">
+                    <p style="margin: 5px 0;">This is an automated notification from the Student Management System.</p>
+                    <p style="margin: 5px 0;">Please do not reply to this email.</p>
+                </div>
+            </div>
+        </body>
+    </html>
+    """
+    text_content = f"""Dear {user_name},
 
-{'='*60}
+Your account access to the Student Management System has been deactivated.
 
-Dear {user_name},
+Effective Date: Immediate | Account Status: Deactivated
 
-This message is to inform you that your account access to the Student Management System has been deactivated by the system administrator.
-
-Effective Date: Immediate
-Account Status: Deactivated
-
-As a result of this action, you will no longer have access to the system and its associated resources.
-
-If you believe this action was taken in error or require further clarification, please contact the system administrator at your earliest convenience.
+If you believe this action was taken in error, please contact the system administrator.
 
 Regards,
-System Administrator
-Student Management System
+System Administrator - Student Management System"""
 
-{'='*60}
+    result = send_email(EMAIL_CONFIG, user_email,
+                        'Account Deactivation Notice - Student Management System',
+                        html_content, text_content)
+    if result:
+        print(f"Deletion notification email sent to {user_email}")
+    return result
 
-This is an automated notification from the Student Management System.
-Please do not reply to this email.
-        """
-        
-        # Attach both HTML and plain text versions
-        part1 = MIMEText(text_content, 'plain')
-        part2 = MIMEText(html_content, 'html')
-        msg.attach(part1)
-        msg.attach(part2)
-        
-        # Send email
-        with smtplib.SMTP(EMAIL_CONFIG['SMTP_SERVER'], EMAIL_CONFIG['SMTP_PORT']) as server:
-            server.starttls()
-            server.login(EMAIL_CONFIG['SENDER_EMAIL'], EMAIL_CONFIG['SENDER_PASSWORD'])
-            server.send_message(msg)
-        
-        print(f"✓ Deletion notification email sent to {user_email}")
-        return True
-        
-    except Exception as e:
-        print(f"✗ Failed to send deletion email to {user_email}: {str(e)}")
-        return False
 
 def send_admin_new_signup_notification(new_user_name, new_user_username, new_user_email):
     """Send notification to admin when a new teacher signs up"""
     admin_email = EMAIL_CONFIG.get('ADMIN_EMAIL')
     if not admin_email:
         return False
-    
-    try:
-        # Create message
-        msg = MIMEMultipart('alternative')
-        msg['Subject'] = 'New Teacher Registration Pending Approval - Student Management System'
-        msg['From'] = f"{EMAIL_CONFIG['SENDER_NAME']} <{EMAIL_CONFIG['SENDER_EMAIL']}>"
-        msg['To'] = admin_email
-        
-        # HTML email content - Formal institutional style
-        html_content = f"""
-        <html>
-            <head>
-                <style>
-                    body {{ font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; line-height: 1.8; color: #2c3e50; background-color: #f4f4f4; margin: 0; padding: 0; }}
-                    .email-container {{ max-width: 650px; margin: 40px auto; background: white; }}
-                    .header {{ background: #0f172a; color: white; padding: 25px 40px; border-bottom: 4px solid #3b82f6; }}
-                    .header h2 {{ margin: 0; font-size: 20px; font-weight: 600; }}
-                    .content {{ padding: 40px; }}
-                    .content p {{ margin: 15px 0; color: #374151; }}
-                    .applicant-details {{ background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 25px; margin: 25px 0; }}
-                    .applicant-details table {{ width: 100%; border-collapse: collapse; }}
-                    .applicant-details td {{ padding: 8px 0; }}
-                    .applicant-details td:first-child {{ font-weight: 600; width: 140px; color: #1e293b; }}
-                    .action-button {{ display: inline-block; padding: 12px 28px; background: #3b82f6; color: white; text-decoration: none; border-radius: 4px; margin-top: 20px; font-weight: 500; }}
-                    .footer {{ background: #f9fafb; padding: 20px 40px; border-top: 1px solid #e5e7eb; font-size: 12px; color: #6b7280; text-align: center; }}
-                </style>
-            </head>
-            <body>
-                <div class="email-container">
-                    <div class="header">
-                        <h2>Student Management System</h2>
-                        <div style="font-size: 13px; margin-top: 5px; opacity: 0.9;">Administrative Notification Service</div>
-                    </div>
-                    <div class="content">
-                        <p><strong>New Teacher Registration</strong></p>
-                        
-                        <p>A new teacher account registration has been submitted and requires administrative review and approval.</p>
-                        
-                        <div class="applicant-details">
-                            <table>
-                                <tr>
-                                    <td>Full Name:</td>
-                                    <td>{new_user_name}</td>
-                                </tr>
-                                <tr>
-                                    <td>Username:</td>
-                                    <td>{new_user_username}</td>
-                                </tr>
-                                <tr>
-                                    <td>Email Address:</td>
-                                    <td>{new_user_email}</td>
-                                </tr>
-                                <tr>
-                                    <td>Status:</td>
-                                    <td><span style="color: #f59e0b; font-weight: 600;">Pending Approval</span></td>
-                                </tr>
-                            </table>
-                        </div>
-                        
-                        <p>Please review the applicant's information and take appropriate action through the User Management portal.</p>
-                        
-                        <p style="margin-top: 25px;">
-                            <a href="http://localhost:5000/admin/user-management" class="action-button">Access User Management</a>
-                        </p>
-                    </div>
-                    <div class="footer">
-                        <p style="margin: 5px 0;">This is an automated administrative notification from the Student Management System.</p>
-                        <p style="margin: 5px 0;">Please do not reply to this email.</p>
-                    </div>
+
+    html_content = f"""
+    <html>
+        <head>
+            <style>
+                body {{ font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; line-height: 1.8; color: #2c3e50; background-color: #f4f4f4; margin: 0; padding: 0; }}
+                .email-container {{ max-width: 650px; margin: 40px auto; background: white; }}
+                .header {{ background: #0f172a; color: white; padding: 25px 40px; border-bottom: 4px solid #3b82f6; }}
+                .header h2 {{ margin: 0; font-size: 20px; font-weight: 600; }}
+                .content {{ padding: 40px; }}
+                .content p {{ margin: 15px 0; color: #374151; }}
+                .applicant-details {{ background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 25px; margin: 25px 0; }}
+                .applicant-details table {{ width: 100%; border-collapse: collapse; }}
+                .applicant-details td {{ padding: 8px 0; }}
+                .applicant-details td:first-child {{ font-weight: 600; width: 140px; color: #1e293b; }}
+                .action-button {{ display: inline-block; padding: 12px 28px; background: #3b82f6; color: white; text-decoration: none; border-radius: 4px; margin-top: 20px; font-weight: 500; }}
+                .footer {{ background: #f9fafb; padding: 20px 40px; border-top: 1px solid #e5e7eb; font-size: 12px; color: #6b7280; text-align: center; }}
+            </style>
+        </head>
+        <body>
+            <div class="email-container">
+                <div class="header">
+                    <h2>Student Management System</h2>
+                    <div style="font-size: 13px; margin-top: 5px; opacity: 0.9;">Administrative Notification Service</div>
                 </div>
-            </body>
-        </html>
-        """
-        
-        # Plain text fallback
-        text_content = f"""
-STUDENT MANAGEMENT SYSTEM
-Administrative Notification Service
+                <div class="content">
+                    <p><strong>New Teacher Registration</strong></p>
+                    <p>A new teacher account registration has been submitted and requires administrative review and approval.</p>
+                    <div class="applicant-details">
+                        <table>
+                            <tr><td>Full Name:</td><td>{new_user_name}</td></tr>
+                            <tr><td>Username:</td><td>{new_user_username}</td></tr>
+                            <tr><td>Email Address:</td><td>{new_user_email}</td></tr>
+                            <tr><td>Status:</td><td><span style="color: #f59e0b; font-weight: 600;">Pending Approval</span></td></tr>
+                        </table>
+                    </div>
+                    <p>Please review the applicant's information and take appropriate action through the User Management portal.</p>
+                    <p style="margin-top: 25px;">
+                        <a href="http://localhost:5000/admin/user-management" class="action-button">Access User Management</a>
+                    </p>
+                </div>
+                <div class="footer">
+                    <p style="margin: 5px 0;">This is an automated administrative notification from the Student Management System.</p>
+                    <p style="margin: 5px 0;">Please do not reply to this email.</p>
+                </div>
+            </div>
+        </body>
+    </html>
+    """
+    text_content = f"""NEW TEACHER REGISTRATION - Pending Approval
 
-{'='*60}
+Name: {new_user_name} | Username: {new_user_username} | Email: {new_user_email}
 
-NEW TEACHER REGISTRATION
+Review at: http://localhost:5000/admin/user-management"""
 
-A new teacher account registration has been submitted and requires administrative review and approval.
-
-APPLICANT DETAILS:
-Full Name: {new_user_name}
-Username: {new_user_username}
-Email Address: {new_user_email}
-Status: Pending Approval
-
-Please review the applicant's information and take appropriate action through the User Management portal.
-
-Portal URL: http://localhost:5000/admin/user-management
-
-{'='*60}
-
-This is an automated administrative notification from the Student Management System.
-Please do not reply to this email.
-        """
-        
-        # Attach both HTML and plain text versions
-        part1 = MIMEText(text_content, 'plain')
-        part2 = MIMEText(html_content, 'html')
-        msg.attach(part1)
-        msg.attach(part2)
-        
-        # Send email
-        with smtplib.SMTP(EMAIL_CONFIG['SMTP_SERVER'], EMAIL_CONFIG['SMTP_PORT']) as server:
-            server.starttls()
-            server.login(EMAIL_CONFIG['SENDER_EMAIL'], EMAIL_CONFIG['SENDER_PASSWORD'])
-            server.send_message(msg)
-        
-        print(f"✓ Admin notification sent to {admin_email} for new signup: {new_user_username}")
-        return True
-        
-    except Exception as e:
-        print(f"✗ Failed to send admin notification: {str(e)}")
-        return False
+    result = send_email(EMAIL_CONFIG, admin_email,
+                        'New Teacher Registration Pending Approval - Student Management System',
+                        html_content, text_content)
+    if result:
+        print(f"Admin notification sent for new signup: {new_user_username}")
+    return result
 
 # Authentication Decorators
 def login_required(f):
@@ -469,9 +323,7 @@ def index():
     cursor = conn.cursor(dictionary=True)
     
     # Get all departments
-    cursor.execute('SELECT id, code, name, degree_type FROM departments WHERE is_active = TRUE ORDER BY name')
-    departments = cursor.fetchall()
-    dept_dict = {str(d['id']): f"{d['degree_type']} - {d['name']}" for d in departments}
+    departments, dept_dict = fetch_active_departments(cursor)
     
     # Get selected department from query param, default to first one
     selected_dept = request.args.get('dept', str(departments[0]['id']) if departments else '1')
@@ -567,22 +419,13 @@ def create():
     cursor = conn.cursor(dictionary=True)
     
     # Get departments for form
-    cursor.execute('SELECT id, code, name, degree_type FROM departments WHERE is_active = TRUE ORDER BY name')
-    departments = cursor.fetchall()
-    dept_dict = {str(d['id']): f"{d['degree_type']} - {d['name']}" for d in departments}
+    departments, dept_dict = fetch_active_departments(cursor)
     
     # Get assessment type IDs
     cursor.execute('SELECT id, short_name FROM assessments')
     assessments = {a['short_name']: a['id'] for a in cursor.fetchall()}
     
-    # Get current academic year
-    from datetime import datetime
-    current_month = datetime.now().month
-    current_year = datetime.now().year
-    if current_month >= 6:
-        academic_year = f"{current_year}-{current_year + 1}"
-    else:
-        academic_year = f"{current_year - 1}-{current_year}"
+    academic_year = get_academic_year()
     
     if request.method == 'POST':
         name = request.form['name']
@@ -629,35 +472,19 @@ def create():
                 # Process marks for each subject if provided
                 for subject in subjects:
                     subj_id = subject['id']
-                    
-                    # Get marks from form
-                    cat1 = request.form.get(f'cat1_{subj_id}', '')
-                    cat2 = request.form.get(f'cat2_{subj_id}', '')
-                    cat3 = request.form.get(f'cat3_{subj_id}', '')
-                    assignment = request.form.get(f'assignment_{subj_id}', '')
-                    attendance = request.form.get(f'attendance_{subj_id}', '')
-                    university = request.form.get(f'university_{subj_id}', '')
-                    
-                    # Skip if no marks entered for this subject
-                    if not any([cat1, cat2, cat3, assignment, attendance, university]):
+                    m = parse_marks_from_form(request.form, subj_id)
+
+                    if not has_any_marks(m):
                         continue
-                    
-                    # Convert to float
-                    cat1 = float(cat1) if cat1 else 0
-                    cat2 = float(cat2) if cat2 else 0
-                    cat3 = float(cat3) if cat3 else 0
-                    assignment = float(assignment) if assignment else 0
-                    attendance = float(attendance) if attendance else 0
-                    university = float(university) if university else 0
                     
                     # Save individual marks
                     marks_data = [
-                        (assessments.get('CAT1'), cat1),
-                        (assessments.get('CAT2'), cat2),
-                        (assessments.get('CAT3'), cat3),
-                        (assessments.get('ASGN'), assignment),
-                        (assessments.get('ATT'), attendance),
-                        (assessments.get('UNI'), university),
+                        (assessments.get('CAT1'), m['cat1']),
+                        (assessments.get('CAT2'), m['cat2']),
+                        (assessments.get('CAT3'), m['cat3']),
+                        (assessments.get('ASGN'), m['assignment']),
+                        (assessments.get('ATT'), m['attendance']),
+                        (assessments.get('UNI'), m['university']),
                     ]
                     
                     for assess_id, marks in marks_data:
@@ -669,17 +496,12 @@ def create():
                                 ON DUPLICATE KEY UPDATE marks_obtained = %s, entered_by = %s
                             ''', (roll_number, subj_id, assess_id, academic_year, marks, session['user_id'], marks, session['user_id']))
                     
-                    # Calculate totals
-                    cat_avg = (cat1 + cat2) / 2
-                    cat_scaled = (cat_avg / 50) * 15
-                    cat3_scaled = (cat3 / 100) * 10
-                    assign_scaled = (assignment / 20) * 5
-                    attend_scaled = (attendance / 100) * 5
-                    internal_total = min(40, cat_scaled + cat3_scaled + assign_scaled + attend_scaled)
-                    external_scaled = (university / 100) * 60
-                    total = round(internal_total + external_scaled)
-                    grade, grade_point = database.get_grade(total)
-                    result_status = 'Pass' if total >= 50 else 'Fail'
+                    # Calculate totals using shared utility
+                    internal_total, external_scaled, total, grade, grade_point, result_status = \
+                        calculate_semester_result(
+                            m['cat1'], m['cat2'], m['cat3'],
+                            m['assignment'], m['attendance'], m['university']
+                        )
                     
                     # Save to semester_results
                     cursor.execute('''
@@ -733,9 +555,7 @@ def edit(roll_no):
         abort(404)
     
     # Get departments for form
-    cursor.execute('SELECT id, code, name, degree_type FROM departments WHERE is_active = TRUE ORDER BY name')
-    departments = cursor.fetchall()
-    dept_dict = {str(d['id']): f"{d['degree_type']} - {d['name']}" for d in departments}
+    departments, dept_dict = fetch_active_departments(cursor)
 
     if request.method == 'POST':
         name = request.form['name']
@@ -839,9 +659,7 @@ def analytics():
     cursor = conn.cursor(dictionary=True)
     
     # Get departments for filter
-    cursor.execute('SELECT id, code, name, degree_type FROM departments WHERE is_active = TRUE ORDER BY name')
-    departments = cursor.fetchall()
-    dept_dict = {str(d['id']): f"{d['degree_type']} - {d['name']}" for d in departments}
+    departments, dept_dict = fetch_active_departments(cursor)
     
     selected_dept = request.args.get('dept', 'all')
     selected_sem = request.args.get('sem', 'all')
@@ -1249,9 +1067,7 @@ def master_view():
     cursor = conn.cursor(dictionary=True)
     
     # Get departments
-    cursor.execute('SELECT id, code, name, degree_type FROM departments WHERE is_active = TRUE ORDER BY name')
-    departments = cursor.fetchall()
-    dept_dict = {str(d['id']): f"{d['degree_type']} - {d['name']}" for d in departments}
+    departments, dept_dict = fetch_active_departments(cursor)
     
     # Get department-wise statistics
     cursor.execute('''
@@ -1325,9 +1141,7 @@ def teacher_search():
     students = cursor.fetchall()
     
     # Get departments for filter
-    cursor.execute('SELECT id, code, name, degree_type FROM departments WHERE is_active = TRUE')
-    departments = cursor.fetchall()
-    dept_dict = {str(d['id']): f"{d['degree_type']} - {d['name']}" for d in departments}
+    departments, dept_dict = fetch_active_departments(cursor)
     
     # Calculate CGPA for each student
     for student in students:
@@ -1415,14 +1229,7 @@ def marks_entry(roll_no):
     ''', (student['department_id'], selected_sem))
     subjects = cursor.fetchall()
     
-    # Get current academic year
-    from datetime import datetime
-    current_month = datetime.now().month
-    current_year = datetime.now().year
-    if current_month >= 6:  # June onwards = new academic year
-        academic_year = f"{current_year}-{current_year + 1}"
-    else:
-        academic_year = f"{current_year - 1}-{current_year}"
+    academic_year = get_academic_year()
     
     # Get assessment type IDs
     cursor.execute('SELECT id, short_name FROM assessments')
@@ -1433,31 +1240,16 @@ def marks_entry(roll_no):
             # Process marks for each subject
             for subject in subjects:
                 subj_id = subject['id']
-                
-                # Get marks from form
-                cat1 = request.form.get(f'cat1_{subj_id}', 0)
-                cat2 = request.form.get(f'cat2_{subj_id}', 0)
-                cat3 = request.form.get(f'cat3_{subj_id}', 0)
-                assignment = request.form.get(f'assignment_{subj_id}', 0)
-                attendance = request.form.get(f'attendance_{subj_id}', 0)
-                university = request.form.get(f'university_{subj_id}', 0)
-                
-                # Convert to float
-                cat1 = float(cat1) if cat1 else 0
-                cat2 = float(cat2) if cat2 else 0
-                cat3 = float(cat3) if cat3 else 0
-                assignment = float(assignment) if assignment else 0
-                attendance = float(attendance) if attendance else 0
-                university = float(university) if university else 0
+                m = parse_marks_from_form(request.form, subj_id)
                 
                 # Save individual marks to student_marks table
                 marks_data = [
-                    (assessments.get('CAT1'), cat1),
-                    (assessments.get('CAT2'), cat2),
-                    (assessments.get('CAT3'), cat3),
-                    (assessments.get('ASGN'), assignment),
-                    (assessments.get('ATT'), attendance),
-                    (assessments.get('UNI'), university),
+                    (assessments.get('CAT1'), m['cat1']),
+                    (assessments.get('CAT2'), m['cat2']),
+                    (assessments.get('CAT3'), m['cat3']),
+                    (assessments.get('ASGN'), m['assignment']),
+                    (assessments.get('ATT'), m['attendance']),
+                    (assessments.get('UNI'), m['university']),
                 ]
                 
                 for assess_id, marks in marks_data:
@@ -1469,22 +1261,12 @@ def marks_entry(roll_no):
                             ON DUPLICATE KEY UPDATE marks_obtained = %s, entered_by = %s
                         ''', (roll_no, subj_id, assess_id, academic_year, marks, session['user_id'], marks, session['user_id']))
                 
-                # Calculate totals for semester_results
-                # Internal calculation (40 marks)
-                cat_avg = (cat1 + cat2) / 2  # Average of CAT1 and CAT2
-                cat_scaled = (cat_avg / 50) * 15  # Scale to 15
-                cat3_scaled = (cat3 / 100) * 10  # Scale to 10
-                assign_scaled = (assignment / 20) * 5  # Scale to 5
-                attend_scaled = (attendance / 100) * 5  # Scale to 5
-                internal_total = min(40, cat_scaled + cat3_scaled + assign_scaled + attend_scaled)
-                
-                # External (60 marks)
-                external_scaled = (university / 100) * 60
-                
-                # Total and grade
-                total = round(internal_total + external_scaled)
-                grade, grade_point = database.get_grade(total)
-                result_status = 'Pass' if total >= 50 else 'Fail'
+                # Calculate totals using shared utility
+                internal_total, external_scaled, total, grade, grade_point, result_status = \
+                    calculate_semester_result(
+                        m['cat1'], m['cat2'], m['cat3'],
+                        m['assignment'], m['attendance'], m['university']
+                    )
                 
                 # Save to semester_results
                 cursor.execute('''
