@@ -153,9 +153,15 @@ def run_global_generation():
     except Error as e:
         print(f"❌ Error: {e}")
     finally:
-        if conn and conn.is_connected():
+        try:
             cursor.close()
-            conn.close()
+        except Exception:
+            pass
+        try:
+            if conn and conn.is_connected():
+                conn.close()
+        except Exception:
+            pass
 
 if __name__ == '__main__':
     run_global_generation()

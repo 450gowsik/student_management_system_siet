@@ -308,7 +308,14 @@ def init_db():
 
 def _seed_defaults(cursor, conn):
     """Seed default roles, departments, and assessment types"""
-    
+    try:
+        _do_seed_defaults(cursor, conn)
+    except Error as e:
+        print(f"Error seeding default data: {e}")
+        conn.rollback()
+
+def _do_seed_defaults(cursor, conn):
+    """Inner implementation of default data seeding."""
     # Roles
     roles = [
         ('ADMIN', 'System Administrator with full access'),
@@ -416,72 +423,104 @@ def _seed_defaults(cursor, conn):
     conn.commit()
     print(" Default data seeded (roles, departments, assessments, admin, teacher, student)")
 
+
 def get_departments():
     """Get all departments as dict {code: full_name}"""
     conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    cursor.execute('SELECT code, name, degree_type FROM departments WHERE is_active = TRUE')
-    depts = cursor.fetchall()
-    cursor.close()
-    conn.close()
-    return {d['code']: f"{d['degree_type']} - {d['name']}" for d in depts}
+    if not conn:
+        return {}
+    try:
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute('SELECT code, name, degree_type FROM departments WHERE is_active = TRUE')
+        depts = cursor.fetchall()
+        return {d['code']: f"{d['degree_type']} - {d['name']}" for d in depts}
+    except Error as e:
+        print(f"Error fetching departments: {e}")
+        return {}
+    finally:
+        try:
+            cursor.close()
+        except Exception:
+            pass
+        conn.close()
 
 def get_department_by_code(code):
     """Get department details by code"""
     conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    cursor.execute('SELECT * FROM departments WHERE code = %s', (code,))
-    dept = cursor.fetchone()
-    cursor.close()
-    conn.close()
-    return dept
+    if not conn:
+        return None
+    try:
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute('SELECT * FROM departments WHERE code = %s', (code,))
+        return cursor.fetchone()
+    except Error as e:
+        print(f"Error fetching department by code '{code}': {e}")
+        return None
+    finally:
+        try:
+            cursor.close()
+        except Exception:
+            pass
+        conn.close()
 
 def get_student_cgpa(roll_number):
     """Calculate CGPA for a student"""
     conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    
-    cursor.execute('''
-        SELECT sr.grade_point, s.credits
-        FROM semester_results sr
-        JOIN subjects s ON sr.subject_id = s.id
-        WHERE sr.student_roll = %s AND sr.result = 'Pass'
-    ''', (roll_number,))
-    
-    results = cursor.fetchall()
-    cursor.close()
-    conn.close()
-    
-    if not results:
+    if not conn:
         return 0.0
-    
-    grades_with_credits = [(r['credits'], float(r['grade_point'])) for r in results]
-    return calculate_cgpa(grades_with_credits)
+    try:
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute('''
+            SELECT sr.grade_point, s.credits
+            FROM semester_results sr
+            JOIN subjects s ON sr.subject_id = s.id
+            WHERE sr.student_roll = %s AND sr.result = 'Pass'
+        ''', (roll_number,))
+        results = cursor.fetchall()
+        if not results:
+            return 0.0
+        grades_with_credits = [(r['credits'], float(r['grade_point'])) for r in results]
+        return calculate_cgpa(grades_with_credits)
+    except Error as e:
+        print(f"Error calculating CGPA for {roll_number}: {e}")
+        return 0.0
+    finally:
+        try:
+            cursor.close()
+        except Exception:
+            pass
+        conn.close()
 
 def get_semester_gpa(roll_number, semester, academic_year):
     """Calculate GPA for a specific semester"""
     conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    
-    cursor.execute('''
-        SELECT sr.grade_point, s.credits
-        FROM semester_results sr
-        JOIN subjects s ON sr.subject_id = s.id
-        WHERE sr.student_roll = %s 
-        AND sr.semester = %s 
-        AND sr.academic_year = %s
-        AND sr.result = 'Pass'
-    ''', (roll_number, semester, academic_year))
-    
-    results = cursor.fetchall()
-    cursor.close()
-    conn.close()
-    
-    if not results:
+    if not conn:
         return 0.0
-    
-    grades_with_credits = [(r['credits'], float(r['grade_point'])) for r in results]
-    return calculate_cgpa(grades_with_credits)
+    try:
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute('''
+            SELECT sr.grade_point, s.credits
+            FROM semester_results sr
+            JOIN subjects s ON sr.subject_id = s.id
+            WHERE sr.student_roll = %s 
+            AND sr.semester = %s 
+            AND sr.academic_year = %s
+            AND sr.result = 'Pass'
+        ''', (roll_number, semester, academic_year))
+        results = cursor.fetchall()
+        if not results:
+            return 0.0
+        grades_with_credits = [(r['credits'], float(r['grade_point'])) for r in results]
+        return calculate_cgpa(grades_with_credits)
+    except Error as e:
+        print(f"Error calculating semester GPA for {roll_number}: {e}")
+        return 0.0
+    finally:
+        try:
+            cursor.close()
+        except Exception:
+            pass
+        conn.close()
 
 
 if __name__ == '__main__':

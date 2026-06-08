@@ -18,6 +18,14 @@ app = Flask(__name__)
 app.config['SECRET_KEY'] = 'your_secret_key_here'
 
 
+def get_db_or_error():
+    """Get a database connection or abort with a 503 Service Unavailable."""
+    conn = database.get_db_connection()
+    if not conn:
+        abort(503, description="Database connection unavailable. Please try again later.")
+    return conn
+
+
 def ensure_subjects_seeded():
     """Populate subject master data on first run if the table is empty."""
     conn = database.get_db_connection()
@@ -447,25 +455,43 @@ def student_required(f):
 
 def get_student(roll_no):
     """Get a single student by roll_number from students table"""
-    conn = database.get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    cursor.execute('SELECT * FROM students WHERE roll_number = %s', (roll_no,))
-    student = cursor.fetchone()
-    cursor.close()
-    conn.close()
-    if student is None:
-        abort(404)
-    return student
+    conn = get_db_or_error()
+    try:
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute('SELECT * FROM students WHERE roll_number = %s', (roll_no,))
+        student = cursor.fetchone()
+        if student is None:
+            abort(404)
+        return student
+    except Exception:
+        raise
+    finally:
+        try:
+            cursor.close()
+        except Exception:
+            pass
+        conn.close()
 
 @app.errorhandler(404)
 def page_not_found(e):
     return render_template('404.html'), 404
 
+@app.errorhandler(503)
+def service_unavailable(e):
+    flash("Service temporarily unavailable. Please try again later.", "danger")
+    return render_template('404.html'), 503
+
+@app.errorhandler(500)
+def internal_error(e):
+    app.logger.error(f"Internal server error: {e}")
+    flash("An unexpected error occurred. Please try again.", "danger")
+    return render_template('404.html'), 500
+
 @app.route('/')
 @login_required
 @teacher_required
 def index():
-    conn = database.get_db_connection()
+    conn = get_db_or_error()
     cursor = conn.cursor(dictionary=True)
     
     # Get all departments
@@ -544,18 +570,26 @@ def index():
 def get_subjects_api(dept_id, semester):
     """API endpoint to get subjects for a department and semester"""
     ensure_subjects_seeded()
-    conn = database.get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    cursor.execute('''
-        SELECT id, code, name, credits, subject_type
-        FROM subjects
-        WHERE department_id = %s AND semester = %s AND is_active = TRUE
-        ORDER BY subject_type, code
-    ''', (dept_id, semester))
-    subjects = cursor.fetchall()
-    cursor.close()
-    conn.close()
-    return {'subjects': subjects}
+    conn = get_db_or_error()
+    try:
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute('''
+            SELECT id, code, name, credits, subject_type
+            FROM subjects
+            WHERE department_id = %s AND semester = %s AND is_active = TRUE
+            ORDER BY subject_type, code
+        ''', (dept_id, semester))
+        subjects = cursor.fetchall()
+        return {'subjects': subjects}
+    except Exception as e:
+        app.logger.error(f"Error fetching subjects: {e}")
+        return {'subjects': [], 'error': 'Failed to load subjects'}, 500
+    finally:
+        try:
+            cursor.close()
+        except Exception:
+            pass
+        conn.close()
 
 
 @app.route('/create', methods=('GET', 'POST'))
@@ -563,7 +597,7 @@ def get_subjects_api(dept_id, semester):
 @teacher_required
 def create():
     ensure_subjects_seeded()
-    conn = database.get_db_connection()
+    conn = get_db_or_error()
     cursor = conn.cursor(dictionary=True)
     
     # Get departments for form
@@ -715,127 +749,138 @@ def create():
 @login_required
 @teacher_required
 def edit(roll_no):
-    conn = database.get_db_connection()
+    conn = get_db_or_error()
     cursor = conn.cursor(dictionary=True)
     
-    # Get student with department info
-    cursor.execute('''
-        SELECT s.*, d.id as dept_id, d.name as dept_name, d.degree_type
-        FROM students s
-        JOIN departments d ON s.department_id = d.id
-        WHERE s.roll_number = %s
-    ''', (roll_no,))
-    student = cursor.fetchone()
-    
-    if not student:
-        cursor.close()
-        conn.close()
-        abort(404)
-    
-    # Get departments for form
-    cursor.execute('SELECT id, code, name, degree_type FROM departments WHERE is_active = TRUE ORDER BY name')
-    departments = cursor.fetchall()
-    dept_dict = {str(d['id']): f"{d['degree_type']} - {d['name']}" for d in departments}
-
-    if request.method == 'POST':
-        name = request.form['name']
-        new_roll_number = request.form['roll_number']
-        email = request.form.get('email', '')
-        phone = request.form.get('phone', '')
-        gender = request.form.get('gender', 'Male')
-        admission_year = request.form.get('admission_year', student['admission_year'])
-        current_semester = request.form.get('current_semester', student['current_semester'])
-        address = request.form.get('address', '')
-        department_id = request.form.get('department_id', student['department_id'])
-
+    try:
+        # Get student with department info
         cursor.execute('''
-            UPDATE students SET name = %s, roll_number = %s, email = %s, phone = %s, 
-            gender = %s, admission_year = %s, current_semester = %s, address = %s, department_id = %s
-            WHERE roll_number = %s
-        ''', (name, new_roll_number, email, phone, gender, admission_year, current_semester, address, department_id, roll_no))
+            SELECT s.*, d.id as dept_id, d.name as dept_name, d.degree_type
+            FROM students s
+            JOIN departments d ON s.department_id = d.id
+            WHERE s.roll_number = %s
+        ''', (roll_no,))
+        student = cursor.fetchone()
         
-        # Also update username in users table if roll number changed
-        if new_roll_number != roll_no and student.get('user_id'):
-            cursor.execute('UPDATE users SET username = %s WHERE id = %s', (new_roll_number, student['user_id']))
+        if not student:
+            abort(404)
         
-        conn.commit()
-        cursor.close()
-        conn.close()
-        flash(f'Student "{name}" updated successfully!', 'success')
-        return redirect(url_for('index'))
+        # Get departments for form
+        cursor.execute('SELECT id, code, name, degree_type FROM departments WHERE is_active = TRUE ORDER BY name')
+        departments = cursor.fetchall()
+        dept_dict = {str(d['id']): f"{d['degree_type']} - {d['name']}" for d in departments}
 
-    cursor.close()
-    conn.close()
-    return render_template('add_edit.html', student=student, departments=dept_dict, dept_list=departments, current_dept=str(student['department_id']))
+        if request.method == 'POST':
+            name = request.form['name']
+            new_roll_number = request.form['roll_number']
+            email = request.form.get('email', '')
+            phone = request.form.get('phone', '')
+            gender = request.form.get('gender', 'Male')
+            admission_year = request.form.get('admission_year', student['admission_year'])
+            current_semester = request.form.get('current_semester', student['current_semester'])
+            address = request.form.get('address', '')
+            department_id = request.form.get('department_id', student['department_id'])
+
+            try:
+                cursor.execute('''
+                    UPDATE students SET name = %s, roll_number = %s, email = %s, phone = %s, 
+                    gender = %s, admission_year = %s, current_semester = %s, address = %s, department_id = %s
+                    WHERE roll_number = %s
+                ''', (name, new_roll_number, email, phone, gender, admission_year, current_semester, address, department_id, roll_no))
+                
+                # Also update username in users table if roll number changed
+                if new_roll_number != roll_no and student.get('user_id'):
+                    cursor.execute('UPDATE users SET username = %s WHERE id = %s', (new_roll_number, student['user_id']))
+                
+                conn.commit()
+                flash(f'Student "{name}" updated successfully!', 'success')
+                return redirect(url_for('index'))
+            except mysql.connector.errors.IntegrityError:
+                conn.rollback()
+                flash(f'Error: Roll Number "{new_roll_number}" already exists!', 'danger')
+            except Exception as e:
+                conn.rollback()
+                app.logger.error(f"Error updating student {roll_no}: {e}")
+                flash(f'Error updating student: {str(e)}', 'danger')
+
+        return render_template('add_edit.html', student=student, departments=dept_dict, dept_list=departments, current_dept=str(student['department_id']))
+    finally:
+        try:
+            cursor.close()
+        except Exception:
+            pass
+        conn.close()
 
 @app.route('/<roll_no>/view')
 @login_required
 @teacher_required
 def view_student(roll_no):
     """View full student details (for teachers)"""
-    conn = database.get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    
-    cursor.execute('''
-        SELECT s.*, d.name as dept_name, d.degree_type, d.code as dept_code
-        FROM students s
-        JOIN departments d ON s.department_id = d.id
-        WHERE s.roll_number = %s
-    ''', (roll_no,))
-    student = cursor.fetchone()
-    
-    if student is None:
-        cursor.close()
-        conn.close()
-        abort(404)
-    
-    # Calculate CGPA
-    student['cgpa'] = database.get_student_cgpa(roll_no)
-    dept_name = f"{student['degree_type']} - {student['dept_name']}"
-    
-    # Fetch results for all 8 semesters
-    all_semesters_results = []
-    for sem in range(1, 9):
-        cursor.execute('''
-            SELECT sr.*, s.name as subject_name, s.credits
-            FROM semester_results sr
-            JOIN subjects s ON sr.subject_id = s.id
-            WHERE sr.student_roll = %s AND sr.semester = %s
-        ''', (roll_no, sem))
-        results = cursor.fetchall()
+    conn = get_db_or_error()
+    try:
+        cursor = conn.cursor(dictionary=True)
         
-        if results:
-            total_points = sum(float(r['grade_point']) * r['credits'] for r in results)
-            total_credits = sum(r['credits'] for r in results)
-            sgpa = round(total_points / total_credits, 2) if total_credits > 0 else 0
+        cursor.execute('''
+            SELECT s.*, d.name as dept_name, d.degree_type, d.code as dept_code
+            FROM students s
+            JOIN departments d ON s.department_id = d.id
+            WHERE s.roll_number = %s
+        ''', (roll_no,))
+        student = cursor.fetchone()
+        
+        if student is None:
+            abort(404)
+        
+        # Calculate CGPA
+        student['cgpa'] = database.get_student_cgpa(roll_no)
+        dept_name = f"{student['degree_type']} - {student['dept_name']}"
+        
+        # Fetch results for all 8 semesters
+        all_semesters_results = []
+        for sem in range(1, 9):
+            cursor.execute('''
+                SELECT sr.*, s.name as subject_name, s.credits
+                FROM semester_results sr
+                JOIN subjects s ON sr.subject_id = s.id
+                WHERE sr.student_roll = %s AND sr.semester = %s
+            ''', (roll_no, sem))
+            results = cursor.fetchall()
             
-            all_semesters_results.append({
-                'semester': sem,
-                'results': results,
-                'sgpa': sgpa,
-                'has_arrears': any(r['result'] != 'Pass' for r in results)
-            })
-        else:
-            all_semesters_results.append({
-                'semester': sem,
-                'results': [],
-                'sgpa': 0,
-                'has_arrears': False
-            })
-            
-    cursor.close()
-    conn.close()
-    
-    return render_template('view_student.html', 
-                           student=student, 
-                           dept_name=dept_name,
-                           semester_results=all_semesters_results)
+            if results:
+                total_points = sum(float(r['grade_point']) * r['credits'] for r in results)
+                total_credits = sum(r['credits'] for r in results)
+                sgpa = round(total_points / total_credits, 2) if total_credits > 0 else 0
+                
+                all_semesters_results.append({
+                    'semester': sem,
+                    'results': results,
+                    'sgpa': sgpa,
+                    'has_arrears': any(r['result'] != 'Pass' for r in results)
+                })
+            else:
+                all_semesters_results.append({
+                    'semester': sem,
+                    'results': [],
+                    'sgpa': 0,
+                    'has_arrears': False
+                })
+        
+        return render_template('view_student.html', 
+                               student=student, 
+                               dept_name=dept_name,
+                               semester_results=all_semesters_results)
+    finally:
+        try:
+            cursor.close()
+        except Exception:
+            pass
+        conn.close()
 
 @app.route('/analytics')
 @login_required
 @teacher_required
 def analytics():
-    conn = database.get_db_connection()
+    conn = get_db_or_error()
     cursor = conn.cursor(dictionary=True)
     
     # Get departments for filter
@@ -939,13 +984,22 @@ def analytics():
 @teacher_required
 def delete(roll_no):
     student = get_student(roll_no)
-    conn = database.get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute('DELETE FROM students WHERE roll_number = %s', (roll_no,))
-    conn.commit()
-    cursor.close()
-    conn.close()
-    flash(f'Student "{student["name"]}" was successfully deleted!')
+    conn = get_db_or_error()
+    try:
+        cursor = conn.cursor()
+        cursor.execute('DELETE FROM students WHERE roll_number = %s', (roll_no,))
+        conn.commit()
+        flash(f'Student "{student["name"]}" was successfully deleted!')
+    except Exception as e:
+        conn.rollback()
+        app.logger.error(f"Error deleting student {roll_no}: {e}")
+        flash(f'Error deleting student: {str(e)}', 'danger')
+    finally:
+        try:
+            cursor.close()
+        except Exception:
+            pass
+        conn.close()
     return redirect(url_for('index'))
 
 # --- Authentication Routes ---
@@ -962,61 +1016,69 @@ def login():
         password = request.form['password']
         role_selection = request.form.get('role', 'teacher')
         
-        conn = database.get_db_connection()
-        cursor = conn.cursor(dictionary=True)
-        
-        user = None
-        
-        if role_selection in ['admin', 'teacher']:
-            # Check users table with role join for admin/teacher login
-            cursor.execute('''
-                SELECT u.*, r.name as role_name, s.name as full_name, s.department_id
-                FROM users u
-                JOIN roles r ON u.role_id = r.id
-                LEFT JOIN staffs s ON u.id = s.user_id
-                WHERE u.username = %s
-            ''', (username,))
-            db_user = cursor.fetchone()
+        conn = get_db_or_error()
+        try:
+            cursor = conn.cursor(dictionary=True)
             
-            if db_user and db_user['password_hash'] == password:
-                role_name = db_user['role_name']
-                # Validate role matches selection
-                if role_selection == 'admin' and role_name != 'ADMIN':
-                    db_user = None
-                elif role_selection == 'teacher' and role_name != 'STAFF':
-                    db_user = None
-                elif not db_user['is_approved']:
-                    flash("Your account is pending approval.", "warning")
-                    db_user = None
-                else:
+            user = None
+            
+            if role_selection in ['admin', 'teacher']:
+                # Check users table with role join for admin/teacher login
+                cursor.execute('''
+                    SELECT u.*, r.name as role_name, s.name as full_name, s.department_id
+                    FROM users u
+                    JOIN roles r ON u.role_id = r.id
+                    LEFT JOIN staffs s ON u.id = s.user_id
+                    WHERE u.username = %s
+                ''', (username,))
+                db_user = cursor.fetchone()
+                
+                if db_user and db_user['password_hash'] == password:
+                    role_name = db_user['role_name']
+                    # Validate role matches selection
+                    if role_selection == 'admin' and role_name != 'ADMIN':
+                        db_user = None
+                    elif role_selection == 'teacher' and role_name != 'STAFF':
+                        db_user = None
+                    elif not db_user['is_approved']:
+                        flash("Your account is pending approval.", "warning")
+                        db_user = None
+                    else:
+                        user = {
+                            'id': db_user['id'],
+                            'username': db_user['username'],
+                            'full_name': db_user['full_name'] or db_user['username'],
+                            'role': role_name if role_name != 'STAFF' else 'TEACHER'
+                        }
+            else:
+                # Student login: Check users table with student join
+                cursor.execute('''
+                    SELECT u.*, r.name as role_name, s.roll_number, s.name as full_name, s.department_id
+                    FROM users u
+                    JOIN roles r ON u.role_id = r.id
+                    JOIN students s ON u.id = s.user_id
+                    WHERE u.username = %s
+                ''', (username,))
+                db_user = cursor.fetchone()
+                
+                if db_user and db_user['password_hash'] == password:
                     user = {
-                        'id': db_user['id'],
-                        'username': db_user['username'],
-                        'full_name': db_user['full_name'] or db_user['username'],
-                        'role': role_name if role_name != 'STAFF' else 'TEACHER'
+                        'id': db_user['roll_number'],
+                        'username': db_user['roll_number'],
+                        'full_name': db_user['full_name'],
+                        'role': 'STUDENT',
+                        'department_id': db_user['department_id']
                     }
-        else:
-            # Student login: Check users table with student join
-            cursor.execute('''
-                SELECT u.*, r.name as role_name, s.roll_number, s.name as full_name, s.department_id
-                FROM users u
-                JOIN roles r ON u.role_id = r.id
-                JOIN students s ON u.id = s.user_id
-                WHERE u.username = %s
-            ''', (username,))
-            db_user = cursor.fetchone()
-            
-            if db_user and db_user['password_hash'] == password:
-                user = {
-                    'id': db_user['roll_number'],
-                    'username': db_user['roll_number'],
-                    'full_name': db_user['full_name'],
-                    'role': 'STUDENT',
-                    'department_id': db_user['department_id']
-                }
-        
-        cursor.close()
-        conn.close()
+        except Exception as e:
+            app.logger.error(f"Error during login: {e}")
+            flash("An error occurred during login. Please try again.", "danger")
+            return render_template('auth/login.html')
+        finally:
+            try:
+                cursor.close()
+            except Exception:
+                pass
+            conn.close()
         
         if user:
             session.clear()
@@ -1050,13 +1112,16 @@ def signup():
         full_name = request.form['full_name']
         email = request.form.get('email', '')
         
-        conn = database.get_db_connection()
+        conn = get_db_or_error()
         cursor = conn.cursor(dictionary=True)
         try:
             # Get STAFF role id
             cursor.execute('SELECT id FROM roles WHERE name = %s', ('STAFF',))
             role = cursor.fetchone()
-            staff_role_id = role['id'] if role else 2
+            if not role:
+                flash("System configuration error: STAFF role not found.", "danger")
+                return render_template('auth/signup.html')
+            staff_role_id = role['id']
             
             # Create user in users table (not approved by default)
             cursor.execute('''
@@ -1076,16 +1141,19 @@ def signup():
             send_admin_new_signup_notification(full_name, username, email)
             
             flash("Signup successful! Please wait for admin approval. You will be notified by email.", "success")
-            cursor.close()
-            conn.close()
             return redirect(url_for('login'))
         except mysql.connector.Error as err:
             conn.rollback()
             if err.errno == 1062:  # Duplicate entry
                 flash("Username already exists.", "danger")
             else:
+                app.logger.error(f"Signup error: {err}")
                 flash(f"Error: {err.msg}", "danger")
-            cursor.close()
+        finally:
+            try:
+                cursor.close()
+            except Exception:
+                pass
             conn.close()
             
     return render_template('auth/signup.html')
@@ -1101,13 +1169,16 @@ def admin_signup():
         full_name = request.form['full_name']
         email = request.form.get('email', '')
         
-        conn = database.get_db_connection()
+        conn = get_db_or_error()
         cursor = conn.cursor(dictionary=True)
         try:
             # Get ADMIN role id
             cursor.execute('SELECT id FROM roles WHERE name = %s', ('ADMIN',))
             role = cursor.fetchone()
-            admin_role_id = role['id'] if role else 1
+            if not role:
+                flash("System configuration error: ADMIN role not found.", "danger")
+                return render_template('auth/admin_signup.html')
+            admin_role_id = role['id']
             
             # Create user in users table (not approved by default)
             cursor.execute('''
@@ -1127,16 +1198,19 @@ def admin_signup():
             send_admin_new_signup_notification(full_name, username, email)
             
             flash("Admin registration submitted! Please wait for approval.", "success")
-            cursor.close()
-            conn.close()
             return redirect(url_for('login'))
         except mysql.connector.Error as err:
             conn.rollback()
             if err.errno == 1062:
                 flash("Username already exists.", "danger")
             else:
+                app.logger.error(f"Admin signup error: {err}")
                 flash(f"Error: {err.msg}", "danger")
-            cursor.close()
+        finally:
+            try:
+                cursor.close()
+            except Exception:
+                pass
             conn.close()
             
     return render_template('auth/admin_signup.html')
@@ -1154,55 +1228,73 @@ def logout():
 @login_required
 @admin_required
 def user_management():
-    conn = database.get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    
-    # Join users and staffs tables
-    cursor.execute('''
-        SELECT u.id, u.username, u.is_approved, u.is_active, r.name as role,
-               s.name as full_name, s.email
-        FROM users u
-        JOIN roles r ON u.role_id = r.id
-        LEFT JOIN staffs s ON u.id = s.user_id
-        WHERE r.name IN ('STAFF', 'ADMIN')
-        ORDER BY u.id
-    ''')
-    users = cursor.fetchall()
-    cursor.close()
-    conn.close()
-    return render_template('admin/users.html', users=users)
+    conn = get_db_or_error()
+    try:
+        cursor = conn.cursor(dictionary=True)
+        
+        # Join users and staffs tables
+        cursor.execute('''
+            SELECT u.id, u.username, u.is_approved, u.is_active, r.name as role,
+                   s.name as full_name, s.email
+            FROM users u
+            JOIN roles r ON u.role_id = r.id
+            LEFT JOIN staffs s ON u.id = s.user_id
+            WHERE r.name IN ('STAFF', 'ADMIN')
+            ORDER BY u.id
+        ''')
+        users = cursor.fetchall()
+        return render_template('admin/users.html', users=users)
+    finally:
+        try:
+            cursor.close()
+        except Exception:
+            pass
+        conn.close()
 
 @app.route('/admin/approve_user/<int:id>')
 @login_required
 @admin_required
 def approve_user(id):
-    conn = database.get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    
-    # Get user details before approving
-    cursor.execute('''
-        SELECT s.email, s.name as full_name 
-        FROM users u
-        LEFT JOIN staffs s ON u.id = s.user_id
-        WHERE u.id = %s
-    ''', (id,))
-    user = cursor.fetchone()
-    
-    # Approve the user in users table
-    cursor.execute('UPDATE users SET is_approved = TRUE WHERE id = %s', (id,))
-    conn.commit()
-    cursor.close()
-    conn.close()
-    
-    # Send approval email
-    if user and user['email']:
-        email_sent = send_approval_email(user['email'], user['full_name'])
-        if email_sent:
-            flash("User approved successfully! Notification email sent.", "success")
+    conn = get_db_or_error()
+    try:
+        cursor = conn.cursor(dictionary=True)
+        
+        # Get user details before approving
+        cursor.execute('''
+            SELECT s.email, s.name as full_name 
+            FROM users u
+            LEFT JOIN staffs s ON u.id = s.user_id
+            WHERE u.id = %s
+        ''', (id,))
+        user = cursor.fetchone()
+        
+        if not user:
+            flash("User not found.", "danger")
+            return redirect(url_for('user_management'))
+        
+        # Approve the user in users table
+        cursor.execute('UPDATE users SET is_approved = TRUE WHERE id = %s', (id,))
+        conn.commit()
+        
+        # Send approval email
+        if user['email']:
+            email_sent = send_approval_email(user['email'], user['full_name'])
+            if email_sent:
+                flash("User approved successfully! Notification email sent.", "success")
+            else:
+                flash("User approved successfully! (Email notification failed)", "warning")
         else:
-            flash("User approved successfully! (Email notification failed)", "warning")
-    else:
-        flash("User approved successfully! (No email address on file)", "info")
+            flash("User approved successfully! (No email address on file)", "info")
+    except Exception as e:
+        conn.rollback()
+        app.logger.error(f"Error approving user {id}: {e}")
+        flash(f"Error approving user: {str(e)}", "danger")
+    finally:
+        try:
+            cursor.close()
+        except Exception:
+            pass
+        conn.close()
     
     return redirect(url_for('user_management'))
 
@@ -1210,34 +1302,47 @@ def approve_user(id):
 @login_required
 @admin_required
 def delete_user(id):
-    conn = database.get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    
-    # Get user details before deleting
-    cursor.execute('''
-        SELECT s.email, s.name as full_name 
-        FROM users u
-        LEFT JOIN staffs s ON u.id = s.user_id
-        WHERE u.id = %s
-    ''', (id,))
-    user = cursor.fetchone()
-    
-    # Delete from staffs first (FK), then users
-    cursor.execute('DELETE FROM staffs WHERE user_id = %s', (id,))
-    cursor.execute('DELETE FROM users WHERE id = %s', (id,))
-    conn.commit()
-    cursor.close()
-    conn.close()
-    
-    # Send deletion notification email
-    if user and user['email']:
-        email_sent = send_deletion_email(user['email'], user['full_name'])
-        if email_sent:
-            flash("User deleted. Notification email sent.", "info")
+    conn = get_db_or_error()
+    try:
+        cursor = conn.cursor(dictionary=True)
+        
+        # Get user details before deleting
+        cursor.execute('''
+            SELECT s.email, s.name as full_name 
+            FROM users u
+            LEFT JOIN staffs s ON u.id = s.user_id
+            WHERE u.id = %s
+        ''', (id,))
+        user = cursor.fetchone()
+        
+        if not user:
+            flash("User not found.", "danger")
+            return redirect(url_for('user_management'))
+        
+        # Delete from staffs first (FK), then users
+        cursor.execute('DELETE FROM staffs WHERE user_id = %s', (id,))
+        cursor.execute('DELETE FROM users WHERE id = %s', (id,))
+        conn.commit()
+        
+        # Send deletion notification email
+        if user['email']:
+            email_sent = send_deletion_email(user['email'], user['full_name'])
+            if email_sent:
+                flash("User deleted. Notification email sent.", "info")
+            else:
+                flash("User deleted. (Email notification failed)", "warning")
         else:
-            flash("User deleted. (Email notification failed)", "warning")
-    else:
-        flash("User deleted.", "info")
+            flash("User deleted.", "info")
+    except Exception as e:
+        conn.rollback()
+        app.logger.error(f"Error deleting user {id}: {e}")
+        flash(f"Error deleting user: {str(e)}", "danger")
+    finally:
+        try:
+            cursor.close()
+        except Exception:
+            pass
+        conn.close()
     
     return redirect(url_for('user_management'))
 
@@ -1245,7 +1350,7 @@ def delete_user(id):
 @login_required
 @admin_required
 def master_view():
-    conn = database.get_db_connection()
+    conn = get_db_or_error()
     cursor = conn.cursor(dictionary=True)
     
     # Get departments
@@ -1313,7 +1418,7 @@ def master_view():
 @login_required
 @teacher_required
 def teacher_search():
-    conn = database.get_db_connection()
+    conn = get_db_or_error()
     cursor = conn.cursor(dictionary=True)
     
     cursor.execute('''
@@ -1342,7 +1447,7 @@ def teacher_search():
 @login_required
 @student_required
 def student_profile():
-    conn = database.get_db_connection()
+    conn = get_db_or_error()
     cursor = conn.cursor(dictionary=True)
     
     student_roll = session.get('user_id')
@@ -1382,7 +1487,7 @@ def student_profile():
 def marks_entry(roll_no):
     """Marks entry page for a student following Anna University format"""
     ensure_subjects_seeded()
-    conn = database.get_db_connection()
+    conn = get_db_or_error()
     cursor = conn.cursor(dictionary=True)
     
     # Get student info
